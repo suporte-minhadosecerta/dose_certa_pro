@@ -1,0 +1,34 @@
+enum AmountUnit { mg, ui }
+enum ConcentrationUnit { mgMl, uiMl }
+
+class Presentation {
+  final String label;
+  final double concentration;
+  final ConcentrationUnit unit;
+
+  const Presentation({
+    required this.label,
+    required this.concentration,
+    required this.unit,
+  });
+}
+
+class MedicationDef {
+  final String id;
+  final String name;
+  final AmountUnit amountUnit;
+
+  /// True somente se fizer sentido conversão mg<->UI (casos específicos)
+  final bool supportsMgUi;
+
+  /// Lista de apresentações (concentração). Se houver >1, o app exige escolha.
+  final List<Presentation> presentations;
+
+  const MedicationDef({
+    required this.id,
+    required this.name,
+    required this.amountUnit,
+    required this.supportsMgUi,
+    required this.presentations,
+  });
+}

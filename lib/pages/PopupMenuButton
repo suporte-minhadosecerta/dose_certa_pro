@@ -1,0 +1,39 @@
+PopupMenuButton<String>(
+  tooltip: 'Mais opções',
+  icon: const Icon(Icons.more_vert),
+  onSelected: (value) async {
+    if (value == 'profissional') {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const CadastroProfissionalPage(),
+        ),
+      );
+    } else if (value == 'sobre') {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const SobrePage(),
+        ),
+      );
+    } else if (value == 'politica') {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const PoliticaUsoPage(),
+        ),
+      );
+    }
+  },
+  itemBuilder: (context) => const [
+    PopupMenuItem(
+      value: 'profissional',
+      child: Text('Dados do profissional de saúde'),
+    ),
+    PopupMenuItem(
+      value: 'sobre',
+      child: Text('Sobre o Dose Certa PRO'),
+    ),
+    PopupMenuItem(
+      value: 'politica',
+      child: Text('Política de Uso'),
+    ),
+  ],
+),

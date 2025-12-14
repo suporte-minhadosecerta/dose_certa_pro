@@ -1,0 +1,1448 @@
+// lib/pages/dose_calculator_page.dart
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/favorite_dose.dart';
+
+// PERFIL PROFISSIONAL + PDF
+import '../models/perfil_profissional.dart';
+import 'perfil_profissional_storage.dart';
+import 'pdf_resumo_calculo_dose.dart';
+
+/// ======================
+///   CALCULADORA PRO
+/// ======================
+
+class DoseCalculatorPage extends StatefulWidget {
+  final FavoriteDose? initialFavorite;
+
+  const DoseCalculatorPage({
+    super.key,
+    this.initialFavorite,
+  });
+
+  @override
+  State<DoseCalculatorPage> createState() => _DoseCalculatorPageState();
+}
+
+class _DoseCalculatorPageState extends State<DoseCalculatorPage> {
+  final _formKey = GlobalKey<FormState>();
+
+  DoseType _selectedDoseType = DoseType.mgPorKg;
+  ConcentrationUnit _selectedConcUnit = ConcentrationUnit.mgPorMl;
+
+  final _medNameController = TextEditingController();
+  final _pesoController = TextEditingController();
+  final _doseController = TextEditingController();
+
+  // UI/mL, % (m/v)
+  final _concController = TextEditingController();
+
+  // mg/mL ou mcg/mL (qtd + volume)
+  final _concMgController = TextEditingController();
+  final _concMlController = TextEditingController();
+
+  // Dose máxima
+  final _maxDoseController = TextEditingController();
+
+  // Potência mg ↔ UI (opcional)
+  final _potMgController = TextEditingController();
+  final _potUiController = TextEditingController();
+
+  double? _doseTotal;
+  double? _volumeMl;
+  double? _concEfetiva;
+  bool _doseEmUi = false;
+
+  double? _maxDoseInformada;
+  bool _excedeuDoseMaxima = false;
+
+  // Conversão mg → UI
+  double? _uiPorMg;
+  double? _doseTotalUiConvertida;
+
+  List<FavoriteDose> _favorites = [];
+
+  // Estados de expansão das seções colapsáveis
+  bool _expandedPotencia = false; // Potência é opcional → começa fechada
+  bool _expandedConcentracao = true; // Concentração é essencial → começa aberta
+
+  @override
+  void initState() {
+    super.initState();
+
+    _loadFavorites();
+
+    // se veio um favorito da Home, aplica na tela após o primeiro frame
+    if (widget.initialFavorite != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _carregarFavorito(widget.initialFavorite!);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _medNameController.dispose();
+    _pesoController.dispose();
+    _doseController.dispose();
+    _concController.dispose();
+    _concMgController.dispose();
+    _concMlController.dispose();
+    _maxDoseController.dispose();
+    _potMgController.dispose();
+    _potUiController.dispose();
+    super.dispose();
+  }
+
+  double? _tryDouble(String s) => double.tryParse(s.replaceAll(',', '.'));
+
+  String _format(double v) {
+    if ((v % 1).abs() < 0.0001) {
+      return v.toStringAsFixed(0).replaceAll('.', ',');
+    }
+    String s = v.toStringAsFixed(3);
+    while (s.contains('.') && s.endsWith('0')) {
+      s = s.substring(0, s.length - 1);
+    }
+    if (s.endsWith('.')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s.replaceAll('.', ',');
+  }
+
+  Future<void> _loadFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList('favorites_pro') ?? [];
+    final favs = list.map((s) => FavoriteDose.fromJson(jsonDecode(s))).toList();
+    setState(() {
+      _favorites = favs;
+    });
+  }
+
+  Future<void> _saveFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = _favorites.map((f) => jsonEncode(f.toJson())).toList();
+    await prefs.setStringList('favorites_pro', list);
+  }
+
+  String _rotuloTipoDose(DoseType type) {
+    switch (type) {
+      case DoseType.mgPorKg:
+        return 'mg/kg';
+      case DoseType.mcgPorKg:
+        return 'mcg/kg';
+      case DoseType.uiPorKg:
+        return 'UI/kg';
+      case DoseType.doseFixa:
+        return 'Dose fixa (mg, mcg ou UI)';
+    }
+  }
+
+  String _rotuloConcUnit(ConcentrationUnit unit) {
+    switch (unit) {
+      case ConcentrationUnit.mgPorMl:
+        return 'mg/mL';
+      case ConcentrationUnit.mcgPorMl:
+        return 'mcg/mL';
+      case ConcentrationUnit.uiPorMl:
+        return 'UI/mL';
+      case ConcentrationUnit.porcentagem:
+        return '% (m/v)';
+    }
+  }
+
+  Future<bool> _showMaxDoseDialog({
+    required String doseTotalStr,
+    required String maxDoseStr,
+    required bool isUi,
+  }) async {
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) {
+            final theme = Theme.of(context);
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+              contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              title: Row(
+                children: [
+                  Icon(
+                    Icons.warning_rounded,
+                    color: Colors.amber.shade700,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Dose máxima ultrapassada',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'A dose calculada ultrapassa o limite seguro.',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: theme.colorScheme.onSurface.withOpacity(0.85),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      color: Colors.red.shade50,
+                      border: Border.all(
+                        color: Colors.red.shade200,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Dose calculada: $doseTotalStr ${isUi ? 'UI' : 'mg'}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.red.shade900,
+                          ),
+                        ),
+                        Text(
+                          'Dose máxima permitida: $maxDoseStr ${isUi ? 'UI' : 'mg'}',
+                          style: TextStyle(
+                            color: Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Deseja continuar mesmo assim?',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: theme.colorScheme.onSurface.withOpacity(0.9),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(
+                    'Cancelar',
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: Text(
+                    'Continuar',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ) ??
+        false;
+  }
+
+  Future<void> _calcular() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    final peso = _selectedDoseType == DoseType.doseFixa
+        ? 0
+        : _tryDouble(_pesoController.text);
+    final dose = _tryDouble(_doseController.text);
+
+    if (_selectedDoseType != DoseType.doseFixa && (peso == null || peso <= 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Peso inválido para o tipo de dose.')),
+      );
+      return;
+    }
+
+    if (dose == null || dose <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Dose inválida.')),
+      );
+      return;
+    }
+
+    // Segurança: UI/kg precisa de UI/mL
+    if (_selectedDoseType == DoseType.uiPorKg &&
+        _selectedConcUnit != ConcentrationUnit.uiPorMl) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Para dose em UI/kg, informe a concentração em UI/mL (não em mg/mL, mcg/mL ou %).',
+          ),
+        ),
+      );
+      return;
+    }
+
+    double concEfetiva;
+
+    // Calcula concentração efetiva em mg/mL ou UI/mL
+    switch (_selectedConcUnit) {
+      case ConcentrationUnit.mgPorMl:
+      case ConcentrationUnit.mcgPorMl:
+        final qtd = _tryDouble(_concMgController.text);
+        final ml = _tryDouble(_concMlController.text);
+        if (qtd == null || qtd <= 0 || ml == null || ml <= 0) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Informe quantidade e volume do frasco.'),
+            ),
+          );
+          return;
+        }
+        final base = qtd / ml; // mg/mL ou mcg/mL
+        // se for mcg/mL converte para mg/mL
+        concEfetiva = _selectedConcUnit == ConcentrationUnit.mgPorMl
+            ? base
+            : base / 1000.0;
+        break;
+
+      case ConcentrationUnit.uiPorMl:
+        final c = _tryDouble(_concController.text);
+        if (c == null || c <= 0) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Concentração inválida.')),
+          );
+          return;
+        }
+        concEfetiva = c; // UI/mL
+        break;
+
+      case ConcentrationUnit.porcentagem:
+        final c = _tryDouble(_concController.text);
+        if (c == null || c <= 0) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Concentração inválida.')),
+          );
+          return;
+        }
+        concEfetiva = c * 10; // 1% ≈ 10 mg/mL
+        break;
+    }
+
+    // Dose total
+    double doseTotal;
+    bool doseEmUi = false;
+
+    if (_selectedDoseType == DoseType.mgPorKg) {
+      doseTotal = (peso ?? 0) * dose; // mg
+    } else if (_selectedDoseType == DoseType.mcgPorKg) {
+      doseTotal = (peso ?? 0) * dose / 1000.0; // mcg → mg
+    } else if (_selectedDoseType == DoseType.uiPorKg) {
+      doseTotal = (peso ?? 0) * dose; // UI
+      doseEmUi = true;
+    } else {
+      // Dose fixa
+      if (_selectedConcUnit == ConcentrationUnit.uiPorMl) {
+        doseTotal = dose;
+        doseEmUi = true;
+      } else {
+        doseTotal = dose; // mg
+      }
+    }
+
+    // Potência mg ↔ UI (opcional)
+    double? uiPorMg;
+    double? doseUiConvertida;
+    final potMgText = _potMgController.text.trim();
+    final potUiText = _potUiController.text.trim();
+
+    if (potMgText.isNotEmpty && potUiText.isNotEmpty) {
+      final potMg = _tryDouble(potMgText);
+      final potUi = _tryDouble(potUiText);
+      if (potMg != null && potMg > 0 && potUi != null && potUi > 0) {
+        uiPorMg = potUi / potMg; // UI por 1 mg
+        if (!doseEmUi) {
+          doseUiConvertida = doseTotal * uiPorMg;
+        }
+      }
+    }
+
+    final volume = doseTotal / concEfetiva;
+
+    // Dose máxima (opcional)
+    double? maxDose;
+    final maxText = _maxDoseController.text.trim();
+    if (maxText.isNotEmpty) {
+      maxDose = _tryDouble(maxText);
+    }
+
+    bool excedeuMax = false;
+    if (maxDose != null && maxDose > 0 && doseTotal > maxDose) {
+      final continuar = await _showMaxDoseDialog(
+        doseTotalStr: _format(doseTotal),
+        maxDoseStr: _format(maxDose),
+        isUi: doseEmUi,
+      );
+
+      if (!continuar) return;
+      excedeuMax = true;
+    }
+
+    setState(() {
+      _doseTotal = doseTotal;
+      _volumeMl = volume;
+      _concEfetiva = concEfetiva;
+      _doseEmUi = doseEmUi;
+
+      _maxDoseInformada = maxDose;
+      _excedeuDoseMaxima = excedeuMax;
+
+      _uiPorMg = uiPorMg;
+      _doseTotalUiConvertida = doseUiConvertida;
+    });
+  }
+
+  /// Salva favorito com todos os campos relevantes
+  void _salvarFavorito() {
+    if (_doseTotal == null || _volumeMl == null || _concEfetiva == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Calcule antes de salvar.')),
+      );
+      return;
+    }
+
+    final nome = _medNameController.text.trim();
+    if (nome.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Informe o nome do medicamento.')),
+      );
+      return;
+    }
+
+    final peso = _selectedDoseType == DoseType.doseFixa
+        ? null
+        : _tryDouble(_pesoController.text);
+    final dosePrescrita = _tryDouble(_doseController.text) ?? 0;
+
+    double? concMg;
+    double? concMl;
+    double? concValor;
+
+    if (_selectedConcUnit == ConcentrationUnit.mgPorMl ||
+        _selectedConcUnit == ConcentrationUnit.mcgPorMl) {
+      concMg = _tryDouble(_concMgController.text);
+      concMl = _tryDouble(_concMlController.text);
+    } else {
+      concValor = _tryDouble(_concController.text);
+    }
+
+    // Dose máxima e potência mg/UI
+    final maxDose = _tryDouble(_maxDoseController.text.trim());
+    final potMg = _tryDouble(_potMgController.text.trim());
+    final potUi = _tryDouble(_potUiController.text.trim());
+
+    final fav = FavoriteDose(
+      medicamento: nome,
+      doseType: _selectedDoseType,
+      concUnit: _selectedConcUnit,
+      peso: peso,
+      dosePrescrita: dosePrescrita,
+      concMg: concMg,
+      concMl: concMl,
+      concValor: concValor,
+      doseTotal: _doseTotal!,
+      volumeMl: _volumeMl!,
+      concEfetiva: _concEfetiva!,
+      doseEmUi: _doseEmUi,
+      maxDose: maxDose,
+      potMg: potMg,
+      potUi: potUi,
+    );
+
+    setState(() {
+      _favorites.add(fav);
+    });
+    _saveFavorites();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Favorito salvo.')),
+    );
+  }
+
+  /// Carrega um favorito e atualiza tela + estado interno
+  void _carregarFavorito(FavoriteDose fav) {
+    setState(() {
+      _medNameController.text = fav.medicamento;
+      _selectedDoseType = fav.doseType;
+      _selectedConcUnit = fav.concUnit;
+
+      _pesoController.text = fav.peso != null ? _format(fav.peso!) : '';
+      _doseController.text = _format(fav.dosePrescrita);
+
+      if (fav.concUnit == ConcentrationUnit.mgPorMl ||
+          fav.concUnit == ConcentrationUnit.mcgPorMl) {
+        _concMgController.text = fav.concMg != null ? _format(fav.concMg!) : '';
+        _concMlController.text = fav.concMl != null ? _format(fav.concMl!) : '';
+        _concController.clear();
+      } else {
+        _concController.text =
+            fav.concValor != null ? _format(fav.concValor!) : '';
+        _concMgController.clear();
+        _concMlController.clear();
+      }
+
+      _maxDoseController.text =
+          fav.maxDose != null ? _format(fav.maxDose!) : '';
+      _potMgController.text = fav.potMg != null ? _format(fav.potMg!) : '';
+      _potUiController.text = fav.potUi != null ? _format(fav.potUi!) : '';
+
+      _doseTotal = fav.doseTotal;
+      _volumeMl = fav.volumeMl;
+      _concEfetiva = fav.concEfetiva;
+      _doseEmUi = fav.doseEmUi;
+
+      _maxDoseInformada = fav.maxDose;
+      if (fav.maxDose != null && fav.doseTotal > fav.maxDose!) {
+        _excedeuDoseMaxima = true;
+      } else {
+        _excedeuDoseMaxima = false;
+      }
+
+      if (fav.potMg != null &&
+          fav.potMg! > 0 &&
+          fav.potUi != null &&
+          fav.potUi! > 0 &&
+          !fav.doseEmUi) {
+        _uiPorMg = fav.potUi! / fav.potMg!;
+        _doseTotalUiConvertida = fav.doseTotal * _uiPorMg!;
+      } else {
+        _uiPorMg = null;
+        _doseTotalUiConvertida = null;
+      }
+    });
+  }
+
+  void _mostrarFavoritos() {
+    if (_favorites.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nenhum favorito salvo.')),
+      );
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      builder: (context) {
+        final theme = Theme.of(context);
+        return SafeArea(
+          child: ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: _favorites.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final fav = _favorites[index];
+
+              final linhas = <String>[];
+              if (fav.resumoPeso.isNotEmpty) linhas.add(fav.resumoPeso);
+              linhas.add(fav.resumoDose);
+              linhas.add(fav.resumoVolume);
+
+              return Dismissible(
+                key: ValueKey('fav_$index'),
+                direction: DismissDirection.endToStart,
+                confirmDismiss: (direction) async {
+                  return await showDialog<bool>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: const Text('Excluir favorito'),
+                          content: Text(
+                            'Deseja realmente excluir o favorito\n"${fav.medicamento}"?',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(false),
+                              child: const Text('Cancelar'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(true),
+                              child: const Text(
+                                'Excluir',
+                                style: TextStyle(color: Colors.red),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ) ??
+                      false;
+                },
+                onDismissed: (_) {
+                  setState(() {
+                    _favorites.removeAt(index);
+                  });
+                  _saveFavorites();
+                },
+                background: Container(
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade400,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.delete, color: Colors.white),
+                ),
+                child: ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: theme.colorScheme.outlineVariant,
+                    ),
+                  ),
+                  leading: const Icon(Icons.star),
+                  title: Text(fav.medicamento),
+                  subtitle: Text(linhas.join('\n')),
+                  isThreeLine: true,
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    _carregarFavorito(fav);
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  void _mostrarAjudaTipoDose() {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Tipos de dose'),
+          content: const Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('• mg/kg – miligramas por quilograma de peso.'),
+              SizedBox(height: 4),
+              Text('• mcg/kg – microgramas por quilograma de peso.'),
+              SizedBox(height: 4),
+              Text('• UI/kg – unidades internacionais por kg de peso.'),
+              SizedBox(height: 4),
+              Text('• Dose fixa – dose total independente do peso.'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// ======================
+  ///   GERAÇÃO DO PDF
+  /// ======================
+
+  Future<Uint8List> _gerarPdf() async {
+    // Garante que existe um cálculo feito
+    if (_doseTotal == null || _volumeMl == null || _concEfetiva == null) {
+      throw Exception('Nenhum cálculo disponível.');
+    }
+
+    // Carrega perfil profissional
+    final PerfilProfissional? perfil =
+        await PerfilProfissionalStorage.carregarPerfil();
+
+    if (perfil == null) {
+      throw Exception(
+        'Antes de gerar o PDF, cadastre seus dados profissionais.',
+      );
+    }
+
+    // Monta o DTO usado pelo gerador de PDF externo
+    final double peso = _selectedDoseType == DoseType.doseFixa
+        ? 0.0
+        : (_tryDouble(_pesoController.text) ?? 0.0);
+
+    final double dosePrescrita = _tryDouble(_doseController.text) ?? 0.0;
+
+    final dados = DadosResumoDose(
+      medicamento: _medNameController.text.trim().isEmpty
+          ? 'Dose calculada'
+          : _medNameController.text.trim(),
+      pesoKg: peso,
+      tipoDose: _rotuloTipoDose(_selectedDoseType),
+      dosePrescrita: dosePrescrita,
+      // Aqui usamos o valor bruto da dose e da concentração/volume;
+      // o layout (mg vs UI) é tratado no próprio gerador.
+      doseTotalMg: _doseTotal!,
+      volumeMl: _volumeMl!,
+      concentracaoMgMl: _concEfetiva!,
+    );
+
+    // Chama o gerador centralizado em pdf_resumo_calculo_dose.dart
+    return gerarPdfResumoCalculoDose(
+      perfil: perfil,
+      dados: dados,
+    );
+  }
+
+  Future<void> _compartilharPdf() async {
+    try {
+      final bytes = await _gerarPdf();
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/dose_certa_pro_resumo.pdf');
+      await file.writeAsBytes(bytes, flush: true);
+
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text:
+            'Resumo de dose gerado automaticamente pelo aplicativo Dose Certa PRO.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erro ao gerar/compartilhar PDF: $e')),
+      );
+    }
+  }
+
+  /// ======================
+  ///   UI DA CALCULADORA
+  /// ======================
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    final bool mostrarResultado =
+        _doseTotal != null && _volumeMl != null && _concEfetiva != null;
+
+    final String unidadeDose = _doseEmUi ? 'UI' : 'mg';
+    final String unidadeConc =
+        _selectedConcUnit == ConcentrationUnit.uiPorMl ? 'UI/mL' : 'mg/mL';
+
+    final String tipoDoseLabel = _rotuloTipoDose(_selectedDoseType);
+    final String concLabel = _rotuloConcUnit(_selectedConcUnit);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Calculadora de dose'),
+        actions: [
+          IconButton(
+            onPressed: _mostrarFavoritos,
+            tooltip: 'Ver / carregar favoritos',
+            icon: const Icon(Icons.star_outline),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16.0),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Nome
+                Text('Nome do medicamento', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _medNameController,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'Ex.: Dexametasona',
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Dose máxima
+                Text(
+                  'Dose máxima por aplicação (opcional)',
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _maxDoseController,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'Ex.: 15 (mg ou UI)',
+                    helperText:
+                        'Utilize a mesma unidade da dose total (mg ou UI).',
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // Tipo de dose
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Tipo de dose',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<DoseType>(
+                            initialValue: _selectedDoseType,
+                            items: DoseType.values.map((type) {
+                              return DropdownMenuItem(
+                                value: type,
+                                child: Text(_rotuloTipoDose(type)),
+                              );
+                            }).toList(),
+                            onChanged: (value) {
+                              if (value == null) return;
+                              setState(() {
+                                _selectedDoseType = value;
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Ajuda sobre tipo de dose',
+                      onPressed: _mostrarAjudaTipoDose,
+                      icon: const Icon(Icons.help_outline),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                if (_selectedDoseType != DoseType.doseFixa) ...[
+                  Text(
+                    'Peso do paciente (kg)',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _pesoController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      hintText: 'Ex.: 4,5',
+                    ),
+                    validator: (value) {
+                      if (_selectedDoseType == DoseType.doseFixa) {
+                        return null;
+                      }
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Informe o peso.';
+                      }
+                      final v = _tryDouble(value);
+                      if (v == null || v <= 0) {
+                        return 'Peso inválido.';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                Text(
+                  'Dose prescrita (${_rotuloTipoDose(_selectedDoseType)})',
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _doseController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'Ex.: 2',
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Informe a dose.';
+                    }
+                    final v = _tryDouble(value);
+                    if (v == null || v <= 0) {
+                      return 'Dose inválida.';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                // Potência mg ↔ UI (colapsável)
+                _buildPotenciaSection(theme),
+
+                // Concentração do frasco (unidade + valor, tudo dentro do accordion)
+                _buildConcentracaoSection(theme),
+
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _calcular,
+                    child: const Text('CALCULAR'),
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                if (mostrarResultado)
+                  Card(
+                    elevation: 2,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Resultado',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          if (_medNameController.text.trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8.0),
+                              child: Text(
+                                _medNameController.text.trim(),
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          if (_selectedDoseType != DoseType.doseFixa &&
+                              _pesoController.text.trim().isNotEmpty)
+                            Text(
+                              'Peso: ${_pesoController.text.trim()} kg',
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Dose total: ${_format(_doseTotal!)} $unidadeDose',
+                          ),
+                          if (_doseTotalUiConvertida != null && !_doseEmUi)
+                            Text(
+                              'Equivalente em UI (conversão): '
+                              '${_format(_doseTotalUiConvertida!)} UI',
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Volume a aplicar: ${_format(_volumeMl!)} mL${_doseEmUi ? ' (${_format(_doseTotal!)} UI)' : ''}',
+                          ),
+                          if (_concEfetiva != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Concentração usada no cálculo: '
+                              '${_format(_concEfetiva!)} $unidadeConc '
+                              '($concLabel)',
+                            ),
+                          ],
+                          if (_maxDoseInformada != null)
+                            Text(
+                              'Dose máxima informada: '
+                              '${_format(_maxDoseInformada!)} $unidadeDose',
+                            ),
+                          if (_excedeuDoseMaxima && _maxDoseInformada != null)
+                            Text(
+                              'Atenção: dose calculada excede a dose máxima informada.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.error,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: _salvarFavorito,
+                                  icon: const Icon(Icons.star_outline),
+                                  label: const Text('Salvar como favorito'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      _doseTotal = null;
+                                      _volumeMl = null;
+                                      _concEfetiva = null;
+                                      _doseEmUi = false;
+                                      _maxDoseInformada = null;
+                                      _excedeuDoseMaxima = false;
+                                      _uiPorMg = null;
+                                      _doseTotalUiConvertida = null;
+                                    });
+                                  },
+                                  child: const Text('REFAZER'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Resumo Técnico',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_medNameController.text.trim().isNotEmpty)
+                            Text(
+                              'Medicamento: ${_medNameController.text.trim()}',
+                            ),
+                          Text('Tipo de dose: $tipoDoseLabel'),
+                          Text(
+                            'Dose prescrita: ${_doseController.text.trim()} '
+                            '$tipoDoseLabel',
+                          ),
+                          if (_selectedDoseType != DoseType.doseFixa &&
+                              _pesoController.text.trim().isNotEmpty)
+                            Text(
+                              'Peso considerado: ${_pesoController.text.trim()} kg',
+                            ),
+                          Text(
+                            'Concentração utilizada: '
+                            '${_format(_concEfetiva!)} $unidadeConc '
+                            '($concLabel informado)',
+                          ),
+                          Text(
+                            'Dose total calculada: '
+                            '${_format(_doseTotal!)} $unidadeDose',
+                          ),
+                          Text(
+                            'Volume final a aplicar: ${_format(_volumeMl!)} mL${_doseEmUi ? ' (${_format(_doseTotal!)} UI)' : ''}',
+                          ),
+                          if (_potMgController.text.trim().isNotEmpty &&
+                              _potUiController.text.trim().isNotEmpty)
+                            Text(
+                              'Potência informada: '
+                              '${_potMgController.text.trim()} mg = '
+                              '${_potUiController.text.trim()} UI',
+                            ),
+                          if (_doseTotalUiConvertida != null && !_doseEmUi)
+                            Text(
+                              'Dose total convertida em UI: '
+                              '${_format(_doseTotalUiConvertida!)} UI',
+                            ),
+                          if (_maxDoseInformada != null)
+                            Text(
+                              'Dose máxima informada: '
+                              '${_format(_maxDoseInformada!)} $unidadeDose',
+                            ),
+                          if (_excedeuDoseMaxima && _maxDoseInformada != null)
+                            Text(
+                              'Atenção: dose calculada excede a dose máxima informada.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.error,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: _compartilharPdf,
+                              icon: const Icon(Icons.share),
+                              label: const Text(
+                                'Compartilhar resumo (PDF / WhatsApp / prontuário)',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Ferramenta de apoio. Confirme sempre com protocolos oficiais '
+                            'e seu julgamento clínico.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ==============================
+  //  POTÊNCIA mg ↔ UI (COLAPSÁVEL)
+  // ==============================
+  Widget _buildPotenciaSection(ThemeData theme) {
+    return PremiumAccordion(
+      icon: Icons.timeline,
+      title: 'Potência (mg ↔ UI) – opcional',
+      expanded: _expandedPotencia,
+      onToggle: () {
+        setState(() {
+          _expandedPotencia = !_expandedPotencia;
+        });
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Informe a relação de potência mg ↔ UI (opcional)',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Ex.: 1 mg = 10 UI (preencha ambos os campos).',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _potMgController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'mg',
+                    hintText: 'Ex.: 1',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 44,
+                child: VerticalDivider(
+                  thickness: 1,
+                  color: theme.colorScheme.outlineVariant,
+                ),
+              ),
+              Expanded(
+                child: TextFormField(
+                  controller: _potUiController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'UI',
+                    hintText: 'Ex.: 10',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ===================================
+  //  VALOR DA CONCENTRAÇÃO (COLAPSÁVEL)
+  // ===================================
+  Widget _buildConcentracaoSection(ThemeData theme) {
+    final bool isConcFrascoMgOuMcg =
+        _selectedConcUnit == ConcentrationUnit.mgPorMl ||
+            _selectedConcUnit == ConcentrationUnit.mcgPorMl;
+    final bool isPercent = _selectedConcUnit == ConcentrationUnit.porcentagem;
+
+    final String unidadeAtual = _rotuloConcUnit(_selectedConcUnit);
+
+    return PremiumAccordion(
+      icon: Icons.science,
+      title: 'Valor da concentração',
+      subtitle: 'Unidade atual: $unidadeAtual',
+      expanded: _expandedConcentracao,
+      onToggle: () {
+        setState(() {
+          _expandedConcentracao = !_expandedConcentracao;
+        });
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Unidade da concentração
+          Text(
+            'Unidade da concentração',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<ConcentrationUnit>(
+            value: _selectedConcUnit,
+            items: ConcentrationUnit.values.map((unit) {
+              return DropdownMenuItem(
+                value: unit,
+                child: Text(_rotuloConcUnit(unit)),
+              );
+            }).toList(),
+            onChanged: (value) {
+              if (value == null) return;
+              setState(() {
+                _selectedConcUnit = value;
+              });
+            },
+          ),
+          const SizedBox(height: 6),
+          if (isPercent)
+            Text(
+              'Usando convenção: 1% m/v ≈ 10 mg/mL.\nEx.: 3% → 30 mg/mL.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          const SizedBox(height: 12),
+
+          // Campos da concentração (mg/mL, mcg/mL, UI/mL ou %)
+          if (isConcFrascoMgOuMcg)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.local_hospital, color: theme.colorScheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _concMgController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              decoration: InputDecoration(
+                                labelText:
+                                    'Quantidade (${_selectedConcUnit == ConcentrationUnit.mgPorMl ? 'mg' : 'mcg'})',
+                                hintText: _selectedConcUnit ==
+                                        ConcentrationUnit.mgPorMl
+                                    ? 'Ex.: 300'
+                                    : 'Ex.: 50',
+                              ),
+                              validator: (value) {
+                                if (!isConcFrascoMgOuMcg) return null;
+                                if (value == null || value.trim().isEmpty) {
+                                  return 'Informe a quantidade.';
+                                }
+                                final v = _tryDouble(value);
+                                if (v == null || v <= 0) {
+                                  return 'Valor inválido.';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                          SizedBox(
+                            height: 42,
+                            child: VerticalDivider(
+                              thickness: 1,
+                              color: theme.colorScheme.outlineVariant,
+                            ),
+                          ),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _concMlController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              decoration: const InputDecoration(
+                                labelText: 'Volume (mL)',
+                                hintText: 'Ex.: 10',
+                              ),
+                              validator: (value) {
+                                if (!isConcFrascoMgOuMcg) return null;
+                                if (value == null || value.trim().isEmpty) {
+                                  return 'Informe os mL.';
+                                }
+                                final v = _tryDouble(value);
+                                if (v == null || v <= 0) {
+                                  return 'Valor inválido.';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            )
+          else
+            TextFormField(
+              controller: _concController,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                hintText: isPercent ? 'Ex.: 3 (para 3%)' : 'Ex.: 2000',
+              ),
+              validator: (value) {
+                if (isConcFrascoMgOuMcg) return null;
+                if (value == null || value.trim().isEmpty) {
+                  return 'Informe a concentração.';
+                }
+                final v = _tryDouble(value);
+                if (v == null || v <= 0) {
+                  return 'Concentração inválida.';
+                }
+                return null;
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// =======================================
+///   WIDGET GENÉRICO DE ACCORDION PREMIUM
+/// =======================================
+class PremiumAccordion extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool expanded;
+  final Widget child;
+  final VoidCallback onToggle;
+
+  const PremiumAccordion({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.expanded,
+    required this.child,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onToggle,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+              color: theme.colorScheme.surface,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  color: theme.colorScheme.primary,
+                  size: 22,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                AnimatedRotation(
+                  duration: const Duration(milliseconds: 200),
+                  turns: expanded ? 0.5 : 0.0,
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 26,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 230),
+          child: expanded
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Container(
+                    key: ValueKey('${title}_expanded'),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                    ),
+                    child: child,
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+}

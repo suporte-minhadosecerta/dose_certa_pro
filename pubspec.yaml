@@ -1,0 +1,78 @@
+name: dose_certa_pro
+description: "Dose Certa - Versão PRO"
+publish_to: 'none'
+
+version: 1.0.0+10003
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  # Estado local
+  shared_preferences: ^2.2.2
+
+  # Abrir links / email / WhatsApp
+  url_launcher: ^6.3.2
+
+  # Compartilhar PDF / texto
+  share_plus: ^12.0.1
+
+  # Geração de PDF
+  pdf: ^3.11.0
+
+  # Diretórios (getTemporaryDirectory)
+  path_provider: ^2.1.4
+
+  # Ícone e splash (usados em ferramentas separadas)
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.7
+
+  font_awesome_flutter: ^10.7.0
+
+  package_info_plus: ^9.0.0
+  qr_flutter: ^4.1.0
+
+  signature: ^6.3.0
+  image: ^4.2.0
+  dtd: ^4.0.0
+  flutter_lints: ^6.0.0
+  google_fonts: ^6.3.2
+  json_rpc_2: ^4.0.0
+  path: ^1.9.1
+  stack_trace: ^1.12.1
+  web: ^1.1.1
+
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/logo_home_lightmode.png
+    - assets/images/logo_white_darkmode.png
+    - assets/images/logo_dose_certa_pro.png
+    - assets/branding/logo_app.png
+    - assets/branding/logo_app_transp.png
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon_home.png"
+  min_sdk_android: 21
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon_home.png"
+
+flutter_native_splash:
+  android: true
+  ios: true
+  color: "#FFFFFF"
+  image: "assets/logo.png"
+  android_gravity: center
+  fullscreen: true

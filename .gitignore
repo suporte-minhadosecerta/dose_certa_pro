@@ -72,3 +72,9 @@ ios/Flutter/Generated.xcconfig
 # =====================
 app.*.symbols
 app.*.map.json
+
+# Legacy files
+*_old.dart
+
+# Node
+node_modules/
